@@ -112,10 +112,31 @@ def sz_shares(raw, code, dates):
     obj=json.loads(raw)[0]
     rows=obj['data']; out={}
     for r in rows:
-        day=r['size_date']
-        if r['fund_code']!=code or day not in dates or day in out:
+        day=r['size_date'].strip()
+        # The exchange sometimes pads fixed-width security codes with spaces.
+        # Normalize whitespace only; the actual security and trading date remain strict.
+        if r['fund_code'].strip()!=code or day not in dates or day in out:
             raise ValueError('wrong SZSE code/date or duplicate')
         out[day]=number(r['current_size'])
+    return out
+
+
+def sz_for_dates(code, dates, getter=get):
+    # A date-range response can omit one day even when the exact-day report exists.
+    # Never fill from a different date; retry just the missing dates individually.
+    base={'SHOWTYPE':'JSON','CATALOGID':'fund_jjgm','TABKEY':'tab1','PAGENO':1,'txtDm':code}
+    def query(start,end,wanted):
+        params={**base,'txtStart':start,'txtEnd':end}
+        return sz_shares(getter(SZSE+'?'+urlencode(params),'https://fund.szse.cn/'),code,wanted)
+    try:
+        out=query(dates[1],dates[0],dates)
+    except Exception as e:
+        print('SZSE区间查询待补',code,str(e)[:80])
+        out={}
+    for day in dates:
+        if day in out:continue
+        try:out.update(query(day,day,[day]))
+        except Exception as e:print('SZSE单日备用源暂缺',code,day,str(e)[:80])
     return out
 
 def totals(groups,nav,shares,dates):
@@ -157,11 +178,7 @@ def collect(target, getter=get):
             except Exception as e:
                 print('SSE备用源暂缺',d,str(e)[:100]);return d,{}
         def sz(code):
-            params={'SHOWTYPE':'JSON','CATALOGID':'fund_jjgm','TABKEY':'tab1','PAGENO':1,
-                    'txtStart':dates[1],'txtEnd':dates[0],'txtDm':code}
-            try:return code,sz_shares(getter(SZSE+'?'+urlencode(params),'https://fund.szse.cn/'),code,dates)
-            except Exception as e:
-                print('SZSE备用源暂缺',code,str(e)[:100]);return code,{}
+            return code,sz_for_dates(code,dates,getter)
         with futures.ThreadPoolExecutor(6) as pool:
             shares=dict(pool.map(sh,dates))
             for code,records in pool.map(sz,sorted(c for c in codes if c.startswith('15'))):

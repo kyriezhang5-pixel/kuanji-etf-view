@@ -45,6 +45,24 @@ class Backup(unittest.TestCase):
     def test_stale_shares(self):
         raw=json.dumps([{'data':[{'size_date':'2026-12-23','fund_code':'159919','current_size':'123'}]}]).encode()
         with self.assertRaises(ValueError):b.sz_shares(raw,'159919',['2026-12-25','2026-12-24'])
+    def test_padded_sz_code_and_dates(self):
+        raw=json.dumps([{'data':[{'size_date':'2026-12-28 ', 'fund_code':'159919  ', 'current_size':'2,129,781.66'}]}]).encode()
+        self.assertEqual(b.sz_shares(raw,'159919',['2026-12-28']),{'2026-12-28':2129781.66})
+        with self.assertRaises(ValueError):b.sz_shares(raw,'159922',['2026-12-28'])
+    def test_sz_range_missing_day_exact_retry(self):
+        from urllib.parse import urlsplit,parse_qs
+        calls=[]
+        def getter(addr,ref):
+            p=parse_qs(urlsplit(addr).query);start,end=p['txtStart'][0],p['txtEnd'][0]
+            calls.append((start,end))
+            day='2026-12-25' if start!=end else start
+            return json.dumps([{'data':[{'size_date':day,'fund_code':'159919  ','current_size':'100' if day.endswith('25') else '102'}]}]).encode()
+        self.assertEqual(b.sz_for_dates('159919',['2026-12-28','2026-12-25'],getter),{'2026-12-25':100,'2026-12-28':102})
+        self.assertEqual(calls,[('2026-12-25','2026-12-28'),('2026-12-28','2026-12-28')])
+    def test_sz_single_day_wrong_date_not_used(self):
+        def getter(addr,ref):
+            return json.dumps([{'data':[{'size_date':'2026-12-25','fund_code':'159919  ','current_size':'100'}]}]).encode()
+        self.assertEqual(b.sz_for_dates('159919',['2026-12-28','2026-12-25'],getter),{'2026-12-25':100})
     def test_offline_pipeline(self):
         def fail(addr):raise OSError('primary offline')
         prior={row['date']:row for row in self.rows if row['date']<'2026-12-25'}

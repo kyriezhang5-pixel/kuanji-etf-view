@@ -1,8 +1,9 @@
 name: 宽基观察 · 更新和发布
 on:
   schedule:
-    # UTC 07:00, 10:00 and 14:00 correspond to 15:00, 18:00 and 22:00 in Shanghai.
-    - cron: '0 7,10,14 * * *'
+    # Beijing 15:13, 18:13, 22:13, 23:43; avoid the busy start of each hour.
+    - cron: '13 7,10,14 * * *'
+    - cron: '43 15 * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -102,4 +103,5 @@ jobs:
       - name: 发布手机网页
         id: deployment
         uses: actions/deploy-pages@v4
+
 
