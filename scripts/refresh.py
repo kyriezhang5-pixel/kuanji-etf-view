@@ -7,6 +7,10 @@ import base64, datetime, io, json, math, re, shutil, struct, subprocess, time
 import urllib.request as request
 import urllib.parse as url
 from html.parser import HTMLParser
+if __package__:
+    from . import etf_backup
+else:
+    import etf_backup
 
 NAMES = ("沪深300", "中证500", "中证1000")
 CODES = ("000300", "000905", "000852")
@@ -132,7 +136,7 @@ def add_perf(rows,getter):
         except Exception:print('中证行情暂缺',code)
     with futures.ThreadPoolExecutor(3) as pool:list(pool.map(one,enumerate(CODES)))
 
-def collect(prior,getter=get,snapshot=False,now=None):
+def collect(prior,getter=get,snapshot=False,now=None,backup=None):
     now=now or datetime.datetime.now(CN)
     end=target_day(now)
     target=end.isoformat()
@@ -150,7 +154,8 @@ def collect(prior,getter=get,snapshot=False,now=None):
             except Exception:continue
         if not best:print(n+' 的ETF数据源暂不可用')
         return best
-    with futures.ThreadPoolExecutor(5) as pool:
+    with futures.ThreadPoolExecutor(6) as pool:
+        independent=pool.submit(backup,target) if backup and not snapshot else None
         tasks=[pool.submit(query,n) for n in NAMES]
         volume=pool.submit(getter,AMOUNT)
         fetch_ticks=not snapshot and end==now.astimezone(CN).date() and any(
@@ -161,11 +166,13 @@ def collect(prior,getter=get,snapshot=False,now=None):
         except Exception:print('成交额暂缺');vol={}
         try:ticks=read_closes(tick.result(),target) if tick else {}
         except Exception:print('收盘快照暂缺');ticks={}
+        try:alternates=independent.result() if independent else {}
+        except Exception:print('ETF备用源异常');alternates={}
     # Keep each day's fields independent, even when only one fund table has updated.
     if snapshot:
         days=sorted(set.intersection(*(set(v) for v in data)))
     else:
-        known=set(prior)|set(vol)|set().union(*(set(v) for v in data))
+        known=set(prior)|set(vol)|set(alternates)|set().union(*(set(v) for v in data))
         days={d for d in known if first.isoformat()<=d<=target and datetime.date.fromisoformat(d).weekday()<5}
         if prior and max(prior)<first.isoformat():raise ValueError('历史中断，先补齐缺失交易日')
         # Probe the target even before the first ETF table is released.
@@ -180,7 +187,19 @@ def collect(prior,getter=get,snapshot=False,now=None):
         for i in range(3):
             base={'aum':None,'flow':None,'cap':None,'pct':None,'close':None}
             if prev.get('items'):base.update(prev['items'][i])
-            base.update(data[i].get(d,{}))
+            primary=data[i].get(d)
+            if primary:
+                base.update(primary)
+                base.pop('fundSource',None)
+            independent_item=alternates.get(d,{}).get(i)
+            # Re-check a recovered/updated primary against the last exact-date audit.
+            if not independent_item and primary and base.get('fundAudit'):
+                independent_item={k:v for k,v in base['fundAudit'].items() if k!='status'}
+            if independent_item:
+                prev_day=independent_item['previousDate']
+                prev_row=rows.get(prev_day) or prior.get(prev_day)
+                prev_item=prev_row['items'][i] if prev_row else None
+                base=etf_backup.reconcile(base,independent_item,prev_item,primary is not None)
             if d==target and (base['close'] is None or base.get('provisional')):
                 base.update(ticks.get(CODES[i],{}))
             items.append(base)
@@ -202,7 +221,7 @@ def collect(prior,getter=get,snapshot=False,now=None):
         x['close'] is not None or x['aum'] is not None or x['cap'] is not None for x in r['items'])]
     if not out:raise ValueError('未取得可核实的交易数据')
     if not snapshot:
-        if not (any(data) or vol or reports or ticks or any(r not in prior.values() for r in out)):
+        if not (any(data) or vol or reports or ticks or alternates or any(r not in prior.values() for r in out)):
             raise ValueError('所有来源均不可用，保留上次核对时间')
         if out[-1]['date']!=target:print('目标日',target,'未见有效收盘记录，休市或尚未披露，保留',out[-1]['date'])
     return out
@@ -235,12 +254,25 @@ def validate(rows, latest_day):
         check(isinstance(r['items'],list) and len(r['items'])==3,'指数个数不正确')
         has_data = r['amount'] is not None
         for item in r['items']:
-            check(REQUIRED<=set(item)<=REQUIRED|{'provisional'}, '指标字段有误')
+            check(REQUIRED<=set(item)<=REQUIRED|{'provisional','fundSource','fundAudit'}, '指标字段有误')
             for key,lo,hi in [('aum',0,500000),('flow',-100000,100000),('cap',0,1e7),('close',0,1e6),('pct',-40,40)]:
                 check(item[key] is None or numeric(item[key],lo,hi),'字段超出范围 '+key)
             check(item['cap'] is None or item['aum'] is None or item['cap']>item['aum'],'ETF 规模超过自由流通市值')
             check(isinstance(item.get('provisional',False),bool),'快照标识不正确')
             check(item['close'] is not None or (item['pct'] is None and not item.get('provisional')),'缺少对应收盘点位')
+            audit=item.get('fundAudit')
+            if audit is not None:
+                check(isinstance(audit,dict) and set(audit)=={'status','aum','flow','previousAum','previousDate','count'},'备用源校验结构有误')
+                check(audit['status'] in ('matched','difference','fallback','unverified'),'备用源校验状态有误')
+                check(numeric(audit['aum'],0,500000) and numeric(audit['previousAum'],0,500000) and numeric(audit['flow'],-100000,100000),'备用源数值超出范围')
+                before=datetime.date.fromisoformat(audit['previousDate'])
+                check(before<day and before.weekday()<5 and before.isoformat()==audit['previousDate'] and type(audit['count']) is int and 0<audit['count']<300,'备用源日期或数量有误')
+            if 'fundSource' in item:
+                check(item['fundSource']=='exchange_nav' and audit is not None and audit['status'] in ('fallback','unverified') and item['aum'] is not None and item['flow'] is not None,'备用源标识无效')
+                if audit['status']=='fallback':
+                    check(item['aum']==audit['aum'] and item['flow']==audit['flow'],'备用源数值与审计不一致')
+            elif audit is not None:
+                check(audit['status']!='fallback','备用源标识缺失')
             has_data |= any(item[k] is not None for k in REQUIRED)
         check(has_data,'无数据的日期不能发布')
     return rows
@@ -257,7 +289,17 @@ def merge(rows, incoming, end):
             continue
         combined=[]
         for x,y in zip(old['items'],r['items']):
-            q={k:y[k] if y[k] is not None else x[k] for k in ('aum','flow','cap')}
+            # Never let a backup overwrite a previously validated primary.
+            fund=x if (y['aum'] is None or y['flow'] is None or (y.get('fundSource') and x['aum'] is not None and x['flow'] is not None and not x.get('fundSource'))) else y
+            q={k:fund[k] if fund[k] is not None else (y[k] if y[k] is not None else x[k]) for k in ('aum','flow')}
+            q['cap']=y['cap'] if y['cap'] is not None else x['cap']
+            if fund.get('fundSource'):q['fundSource']=fund['fundSource']
+            audit=fund.get('fundAudit')
+            if fund is y and y.get('fundAudit') is None and not y.get('fundSource') and x.get('fundAudit') and not x.get('fundSource'):
+                # The stored check must not be attached to changed numbers without recalibration.
+                if x['aum']==y['aum'] and x['flow']==y['flow']:audit=x['fundAudit']
+            if audit:q['fundAudit']=audit
+            elif y.get('fundAudit',{}).get('status')=='unverified' and not q.get('fundSource'):q['fundAudit']=y['fundAudit']
             price=x if y['close'] is None or (y.get('provisional') and x['close'] is not None and not x.get('provisional')) else y
             q.update(close=price['close'],pct=price['pct'])
             if price.get('provisional'):q['provisional']=True
@@ -288,6 +330,7 @@ def report(rows):
         print(NAMES[n], '穿透率(%)',pct,'净申购',q['flow'],'近5日',five_days(rows,n))
         missing=sorted(k for k in REQUIRED if q[k] is None)
         if missing:print('待披露字段',', '.join(missing))
+        if q.get('fundAudit'):print('ETF交叉校验',q['fundAudit'])
     print('缺少当日分母或规模的交易日数',sum(1 for r in rows if any(not q['cap'] or not q['aum'] for q in r['items'])))
 
 def main():
@@ -306,7 +349,7 @@ def main():
         return
     prior={r['date']:r for r in rows}
     # Keep the original file untouched when no source can be read.
-    fresh=collect(prior,now=now)
+    fresh=collect(prior,now=now,backup=etf_backup.collect)
     merged=merge(rows,fresh,end)
     if merged[-1]['date']!=end:
         print('目标日期没有新收盘数据，请按页面实际日期查看。')

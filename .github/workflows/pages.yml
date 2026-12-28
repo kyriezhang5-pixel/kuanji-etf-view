@@ -10,7 +10,7 @@ on:
       - '.github/workflows/pages.yml'
       - 'public/**'
       - 'README.md'
-      - 'scripts/refresh.py'
+      - 'scripts/**'
       - 'tests/**'
 
 concurrency:
@@ -102,3 +102,4 @@ jobs:
       - name: 发布手机网页
         id: deployment
         uses: actions/deploy-pages@v4
+
