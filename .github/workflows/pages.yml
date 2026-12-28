@@ -1,0 +1,104 @@
+name: 宽基观察 · 更新和发布
+on:
+  schedule:
+    # UTC 07:00, 10:00 and 14:00 correspond to 15:00, 18:00 and 22:00 in Shanghai.
+    - cron: '0 7,10,14 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pages.yml'
+      - 'public/**'
+      - 'README.md'
+      - 'scripts/refresh.py'
+      - 'tests/**'
+
+concurrency:
+  group: kuanji-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - name: 读取主分支
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: 检查已有快照、指标与异常处理
+        run: |
+          set -euo pipefail
+          python3 -B scripts/refresh.py --check
+          python3 -B -m unittest discover -s tests
+
+      - name: 准备 PDF 解析工具
+        run: |
+          set -euo pipefail
+          if ! command -v pdftotext >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+
+      - name: 获取行情，异常时重试
+        run: |
+          set -euo pipefail
+          if ! python3 -B -u scripts/refresh.py; then
+            sleep 45
+            python3 -B -u scripts/refresh.py
+          fi
+          python3 -B scripts/refresh.py --check
+          python3 -B -m unittest discover -s tests
+          python3 -B scripts/refresh.py --check >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 仅提交通过校验的数据文件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- public/market.json; then
+            echo '无需更新'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- public/market.json
+          git commit -m "更新行情 $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')"
+          git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push origin HEAD:main
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: refresh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 读取经过校验的最新数据
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 核对网页快照
+        run: python3 -B scripts/refresh.py --check
+      - name: 配置 Pages
+        uses: actions/configure-pages@v5
+      - name: 仅上传公开网页
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - name: 发布手机网页
+        id: deployment
+        uses: actions/deploy-pages@v4
