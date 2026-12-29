@@ -29,6 +29,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: 记录触发方式、计划与实际时间
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_CRON: ${{ github.event.schedule }}
+        run: |
+          echo "触发方式: $EVENT_NAME; 计划 cron (UTC): ${EVENT_CRON:-非定时触发}"
+          echo "实际开始: $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z')"
       - name: 读取主分支
         uses: actions/checkout@v6
         with:

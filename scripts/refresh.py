@@ -149,8 +149,10 @@ def collect(prior,getter=get,snapshot=False,now=None,backup=None):
         for suffix in [f'&begin={first}&end={end}',f'&begin={recent}&end={end}', '',f'&begin={end-datetime.timedelta(days=32)}&end={end}']:
             try:
                 ret=funds(getter(endpoint+suffix),n)
-                if not best or max(ret)>max(best):best=ret
-                if max(best)>=target or len(best)>=20:break
+                # A long but stale response is not evidence that today's data is absent.
+                # Keep the returned history and try the alternate windows until today is present.
+                best.update(ret)
+                if target in best:break
             except Exception:continue
         if not best:print(n+' 的ETF数据源暂不可用')
         return best

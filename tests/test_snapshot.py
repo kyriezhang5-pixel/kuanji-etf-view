@@ -65,6 +65,25 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(r.merge(late,[early[-1]],END)[-1],ROWS[-1])
         self.assertEqual([r.five_days(late,j) for j in range(3)],[416.3,40.24,-1.16])
 
+    def test_stale_long_fund_table_does_not_stop_retry(self):
+        calls={n:0 for n in r.NAMES}
+        history=ROWS[-21:-1]
+        def read(addr):
+            for i,name in enumerate(r.NAMES):
+                if addr.startswith(r.FUNDS+r.url.quote(name)):
+                    calls[name]+=1
+                    records=history if calls[name]==1 else [ROWS[-1]]
+                    header='<table><tr><th>日期</th><th>指数</th><th>ETF规模(亿)</th><th>变动</th><th>净申购变动(亿)</th></tr>'
+                    body=''.join(f"<tr><td>{v['date']}</td><td>{name}</td><td>{v['items'][i]['aum']}</td><td>0</td><td>{v['items'][i]['flow']}</td></tr>" for v in records)
+                    return (header+body+'</table>').encode()
+            raise OSError('other source unavailable')
+        out=r.collect({v['date']:v for v in ROWS[:-1]},read,now=clock(25,18))
+        self.assertEqual(out[-1]['date'],END)
+        self.assertEqual(list(calls.values()),[2,2,2])
+        for i,item in enumerate(out[-1]['items']):
+            self.assertEqual(item['aum'],ROWS[-1]['items'][i]['aum'])
+            self.assertEqual(item['flow'],ROWS[-1]['items'][i]['flow'])
+
     def test_invalid_payload(self):
         for key,num in [('cap',0),('flow',float('nan')),('aum',-3),('close',float('inf')),('pct',50)]:
             row=deepcopy(ROWS[-1])
