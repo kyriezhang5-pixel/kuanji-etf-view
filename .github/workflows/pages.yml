@@ -1,9 +1,9 @@
 name: 宽基观察 · 更新和发布
 on:
   schedule:
-    # Beijing 15:13, 18:13, 22:13, 23:43; avoid the busy start of each hour.
-    - cron: '13 7,10,14 * * *'
-    - cron: '43 15 * * *'
+    # Beijing weekdays 15:13–23:43, every 30 minutes; next-morning catch-up.
+    - cron: '13,43 7-15 * * 1-5'
+    - cron: '13 1 * * 1-6'
   workflow_dispatch:
   push:
     branches: [main]
@@ -50,11 +50,15 @@ jobs:
           fi
 
       - name: 获取行情，异常时重试
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if ! python3 -B -u scripts/refresh.py; then
+          args=()
+          if [[ "$EVENT_NAME" == schedule ]]; then args+=(--scheduled); fi
+          if ! python3 -B -u scripts/refresh.py "${args[@]}"; then
             sleep 45
-            python3 -B -u scripts/refresh.py
+            python3 -B -u scripts/refresh.py "${args[@]}"
           fi
           python3 -B scripts/refresh.py --check
           python3 -B -m unittest discover -s tests
@@ -103,5 +107,3 @@ jobs:
       - name: 发布手机网页
         id: deployment
         uses: actions/deploy-pages@v4
-
-

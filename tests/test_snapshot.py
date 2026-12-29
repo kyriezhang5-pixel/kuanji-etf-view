@@ -30,6 +30,22 @@ class Snapshot(unittest.TestCase):
         for day,hr,target in [(25,14,24),(25,15,25),(26,15,25),(27,22,25),(28,9,25),(28,15,28)]:
             self.assertEqual(r.target_day(clock(day,hr)),dt.date(2026,12,target))
 
+    def test_scheduled_retries_and_throttle(self):
+        now=clock(25,18)
+        base={'rows':deepcopy(ROWS),'checkedAt':clock(25,17).isoformat()}
+        self.assertFalse(r.scheduled_due(base,now))
+        self.assertTrue(r.scheduled_due(base,clock(25,19)))
+        self.assertTrue(r.scheduled_due(base,clock(28,15)))
+        partial=deepcopy(base)
+        partial['rows'][-1]['items'][0]['aum']=None
+        self.assertTrue(r.scheduled_due(partial,now))
+        partial=deepcopy(base)
+        partial['rows'][-1]['amount']=None
+        self.assertTrue(r.scheduled_due(partial,now))
+        partial=deepcopy(base)
+        partial['rows'][-1]['items'][0]['provisional']=True
+        self.assertTrue(r.scheduled_due(partial,now))
+
     def test_ignore_intraday_and_stale(self):
         self.assertFalse(r.read_closes(tick("20261225145959"), END))
         self.assertFalse(r.read_closes(tick("20261224150000"), END))

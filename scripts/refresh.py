@@ -333,9 +333,21 @@ def report(rows):
         if q.get('fundAudit'):print('ETF交叉校验',q['fundAudit'])
     print('缺少当日分母或规模的交易日数',sum(1 for r in rows if any(not q['cap'] or not q['aum'] for q in r['items'])))
 
+def scheduled_due(base, now):
+    """Retry incomplete target days; throttle successful full snapshots for two hours."""
+    target=target_day(now).isoformat()
+    last=base['rows'][-1]
+    if (last['date']!=target or last['amount'] is None or
+        any(any(x[k] is None for k in REQUIRED) or x.get('provisional') for x in last['items'])):
+        return True
+    checked=datetime.datetime.fromisoformat(base['checkedAt'].replace('Z','+00:00'))
+    elapsed=now-checked
+    return elapsed<datetime.timedelta(0) or elapsed>=datetime.timedelta(hours=2)
+
 def main():
     cli=argparse.ArgumentParser(description='更新并校验宽基观察的收盘数据')
     cli.add_argument('--check',action='store_true',help='只检查现有记录，无须联网')
+    cli.add_argument('--scheduled',action='store_true',help='定时任务：缺项立即补抓，完整记录两小时内不重复抓取')
     cli.add_argument('--dry-run',action='store_true',help='抓取和验算，不写入')
     cli.add_argument('--output',type=Path,default=LIVE_FILE)
     opt=cli.parse_args()
@@ -346,6 +358,9 @@ def main():
     rows=validate(base['rows'],datetime.date.max.isoformat() if opt.check else end)
     if opt.check:
         report(rows)
+        return
+    if opt.scheduled and not scheduled_due(base,now):
+        print('目标交易日记录完整且两小时内已核对，无需重复抓取。')
         return
     prior={r['date']:r for r in rows}
     # Keep the original file untouched when no source can be read.
